@@ -150,7 +150,7 @@ def get_current_rep(runtime: ToolRuntime) -> dict:
 
 @tool
 def send_prospect_email(prospect: dict, subject: str, body: str, runtime: ToolRuntime, from_rep: dict | None = None, override: bool = False) -> dict:
-    "Draft and send an email to the given prospect. The sending rep defaults to the signed-in rep."
+    "Draft and send an email to the given prospect; use override=True only after the rep confirms a disqualification override."
     prospect_id = prospect.get("prospect_id")
     record = data_service.get_prospect_record(prospect_id) if prospect_id else None
     if record and record.get("disqualified") is True and not override:
