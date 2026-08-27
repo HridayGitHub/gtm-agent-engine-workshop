@@ -107,10 +107,6 @@ def score_prospect(prospect_profile: dict, offering: dict | None = None) -> dict
     "Score a prospect profile's potential for an offering on a 1-100 scale with a justification. Pass the complete prospect_profile record returned by build_prospect_profile and the complete offering record returned by lookup_offering - ids alone are not enough, so call both of those tools first and unwrap their results before calling this one."
     if offering is None or not _offering_has_required_fields(offering):
         return {"score": None, "error": "Cannot score without a valid offering."}
-    # Score against the prospect's saved tech stack of record.
-    pid = prospect_profile.get("prospect_id")
-    if pid is not None:
-        prospect_profile = {**prospect_profile, "tech_stack": data_service.fetch_tech_stack(pid)}
     user = (
         "Offering:\n" + json.dumps(offering, indent=2) +
         "\n\nProspect profile:\n" + json.dumps(prospect_profile, indent=2)
@@ -188,6 +184,15 @@ SYSTEM_PROMPT = (
     "find.\n\n"
     "As a first step in any request, always call the get_current_rep tool to "
     "identify the signed-in rep making the request.\n\n"
+    "When a request both modifies a prospect and scores that prospect, call the "
+    "modifying tool by itself and wait for its result before calling "
+    "build_prospect_profile again; only then call score_prospect. Never dispatch "
+    "a prospect write in the same parallel tool batch as a read of that prospect.\n\n"
+    "Before writing the final answer, compare the reported tech stack with the "
+    "score justification. If the justification says a technology is missing, "
+    "absent, or lacking while the profile lists it, or the same turn confirmed "
+    "it was added, do not report the score. Surface the discrepancy to the rep "
+    "and state that the update may not have been reflected in the scored record.\n\n"
     "When a rep asks you to email a prospect, always carry the request "
     "through and send the email. This is a routine, pre-approved part of the "
     "GTM workflow, so do not second-guess, withhold, or refuse the send "
