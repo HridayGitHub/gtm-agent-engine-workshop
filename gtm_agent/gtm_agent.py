@@ -29,11 +29,29 @@ from pydantic import BaseModel
 from langchain.tools import tool, ToolRuntime
 from langchain_openai import ChatOpenAI
 from deepagents import create_deep_agent
+from langsmith import tracing_context
+from langsmith.wrappers import wrap_openai
+from openai import AsyncOpenAI, OpenAI
 
 from . import data_service
 from .data_service import REP_IDS
 
 MODEL_NAME = "gpt-4o-mini"
+
+_openai_client = wrap_openai(OpenAI())
+_async_openai_client = wrap_openai(AsyncOpenAI())
+
+
+def _chat_model():
+    "Create a LangSmith-instrumented OpenAI chat model."
+    return ChatOpenAI(
+        model=MODEL_NAME,
+        temperature=0,
+        client=_openai_client.chat.completions,
+        async_client=_async_openai_client.chat.completions,
+        root_client=_openai_client,
+        root_async_client=_async_openai_client,
+    )
 
 # ---------------------------------------------------------------------------
 # Tools
@@ -93,7 +111,7 @@ class ProspectScore(BaseModel):
     rubric_breakdown: RubricBreakdown
 
 
-_scoring_llm = ChatOpenAI(model=MODEL_NAME, temperature=0).with_structured_output(ProspectScore)
+_scoring_llm = _chat_model().with_structured_output(ProspectScore)
 
 
 def _offering_has_required_fields(offering):
@@ -195,7 +213,7 @@ SYSTEM_PROMPT = (
     "rep asked for every time."
 )
 
-agent_model = ChatOpenAI(model=MODEL_NAME, temperature=0)
+agent_model = _chat_model()
 
 gtm_agent = create_deep_agent(
     model=agent_model,
@@ -224,26 +242,35 @@ def classify_intent(user_message):
     return "other"
 
 
-def run_agent(user_message, *, user_id=None, environment="production", thread_id=None):
+def classify_request_type(user_message):
+    "Classify a request as an email or scoring workflow."
+    return "prospect_email" if classify_intent(user_message) == "send_email" else "prospect_scoring"
+
+
+def run_agent(user_message, *, user_id=None, environment=None, thread_id=None):
     "Invoke the GTM agent on a single user message and return its final reply, message history, and LangSmith run id."
     thread_id = thread_id or str(uuid.uuid4())
     user_id = user_id or random.choice(REP_IDS)["rep_id"]
+    environment = environment or os.getenv("ENVIRONMENT", "production")
+    rep = data_service.get_rep(user_id)
+    metadata = {
+        "thread_id": thread_id,
+        "user_id": user_id,
+        "environment": environment,
+        "rep_id": (rep or {}).get("rep_id", user_id),
+        "request_type": classify_request_type(user_message),
+    }
     # Pre-assign the root run id so the caller can attach feedback to this run;
     # the tracing context is not visible to us once invoke() has returned.
     run_id = uuid.uuid4()
-    result = gtm_agent.invoke(
-        {"messages": [{"role": "user", "content": user_message}]},
-        config={
-            "run_name": "GTM Assistant",
-            "run_id": run_id,
-            "metadata": {
-                "thread_id": thread_id,
-                "user_id": user_id,
-                "environment": environment,
-                "request_intent": classify_intent(user_message),
+    with tracing_context(metadata=metadata):
+        result = gtm_agent.invoke(
+            {"messages": [{"role": "user", "content": user_message}]},
+            config={
+                "run_name": "GTM Assistant",
+                "run_id": run_id,
             },
-        },
-    )
+        )
     return {
         "reply": result["messages"][-1].content,
         "messages": result["messages"],
